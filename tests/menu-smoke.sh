@@ -2,12 +2,22 @@
 # Exercise the real interactive menu with a fake backend; never mutate the host.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-command -v script >/dev/null || { echo 'SKIP: util-linux script unavailable'; exit 0; }
-tmp=$(mktemp -d)
-trap 'rm -rf -- "$tmp"' EXIT
-fixture=$tmp/menu-fixture.sh
-cat > "$fixture" <<'STUB'
-#!/usr/bin/env bash
+command -v python3 >/dev/null || { echo 'SKIP: python3 unavailable'; exit 0; }
+python3 - <<'PY'
+import errno
+import os
+import pathlib
+import pty
+import select
+import signal
+import tempfile
+import time
+
+source = pathlib.Path("install.sh").read_text()
+menu = source[source.index("menu() {"):source.index("if [[ $action == menu ]]; then")]
+# Some sandboxes deny /dev/tty; the fixture already owns a bidirectional PTY.
+menu = menu.replace("exec 3<>/dev/tty", "exec 3<&0")
+stub = r'''
 set -Eeuo pipefail
 if (($#)); then
   printf 'MOCK CALL:'
@@ -15,16 +25,83 @@ if (($#)); then
   printf '\n'
   exit 0
 fi
-config=/nonexistent/menu-test-config
+config=$MOCK_DIR/config
+bin=$MOCK_DIR/bin
 say() { printf '%s\n' "$*"; }
 die() { say "$*"; exit 1; }
-STUB
-awk '/^menu\(\) \{/{capture=1} /^if \[\[ \$action == menu \]\]; then/{capture=0} capture{print}' install.sh >> "$fixture"
-printf '\nmenu\n' >> "$fixture"
-# Confirm guided configuration passes exact validated values to the backend.
-out=$(printf '2\n2\n05:30\nn\ny\n0\n' | timeout 10 script -qe -c "bash '$fixture'" /dev/null)
-grep -q 'MOCK CALL: --reboot required --time 05:30 --no-docker' <<< "$out"
-# A declined confirmation and a bad schedule must not call the backend.
-out=$(printf '1\nn\n2\n1\n99:00\n0\n' | timeout 10 script -qe -c "bash '$fixture'" /dev/null)
-if grep -q 'MOCK CALL:' <<< "$out"; then exit 1; fi
-echo 'Menu smoke tests passed (mock backend, no host changes).'
+curl() {
+  [[ $MOCK_UPDATE != offline ]] || return 1
+  local output=''
+  while (($#)); do
+    if [[ $1 == -o ]]; then output=$2; break; fi
+    shift
+  done
+  [[ -n $output ]] || return 1
+  if [[ $MOCK_UPDATE == same ]]; then
+    cp "$bin" "$output"
+  else
+    printf '#!/bin/bash\n# updated\n' > "$output"
+  fi
+}
+'''
+
+with tempfile.TemporaryDirectory() as directory:
+    path = pathlib.Path(directory)
+    fixture = path / "menu-fixture.sh"
+    fixture.write_text(stub + "\n" + menu + "\nmenu\n")
+
+    def run(answers, update="offline", installed=False):
+        for name in ("config", "bin"):
+            (path / name).unlink(missing_ok=True)
+        if installed:
+            (path / "config").write_text("REBOOT_MODE=daily\nREBOOT_TIME=auto\nDOCKER_ENABLED=yes\n")
+            (path / "bin").write_text("#!/bin/bash\n# current\n")
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.environ["MOCK_DIR"] = directory
+            os.environ["MOCK_UPDATE"] = update
+            os.execvp("bash", ["bash", str(fixture)])
+        chunks = []
+        deadline = time.monotonic() + 10
+        try:
+            os.write(fd, answers.encode())
+            while time.monotonic() < deadline:
+                readable, _, _ = select.select([fd], [], [], 0.1)
+                if not readable:
+                    continue
+                try:
+                    chunk = os.read(fd, 65536)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            else:
+                raise TimeoutError("Interactive menu timed out")
+            _, status = os.waitpid(pid, 0)
+            pid = None
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, b"".join(chunks)
+            return b"".join(chunks).decode(errors="replace")
+        finally:
+            os.close(fd)
+            if pid is not None:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    out = run("2\n2\n05:30\nn\ny\nn\n0\n")
+    assert "MOCK CALL: --reboot required --time 05:30 --no-docker" in out, out
+    assert "MOCK CALL: --run-now" not in out, out
+    out = run("1\ny\ny\n0\n")
+    assert "MOCK CALL: --run-now" in out, out
+    out = run("1\nn\n2\n1\n99:00\n0\n")
+    assert "MOCK CALL:" not in out, out
+    out = run("n\n0\n", update="new", installed=True)
+    assert "Обновление отложено." in out and "MOCK CALL:" not in out, out
+    out = run("0\n", update="same", installed=True)
+    assert "Установлена актуальная версия." in out, out
+    out = run("0\n", update="offline", installed=True)
+    assert "меню доступно офлайн." in out, out
+print("Menu smoke tests passed (mock backend, no host changes).")
+PY

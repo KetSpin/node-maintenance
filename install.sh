@@ -24,6 +24,7 @@ Usage:
   sudo wnm                         # interactive menu
   sudo node-maintenance --menu
   sudo node-maintenance --status
+  sudo node-maintenance --run-now   # maintenance without reboot
   sudo node-maintenance --uninstall
   bash install.sh --help
 
@@ -54,6 +55,7 @@ while (($#)); do
     --docker) docker_enabled=yes; shift ;;
     --menu) action=menu; shift ;;
     --status) action=status; shift ;;
+    --run-now) action=run_now; shift ;;
     --uninstall) action=uninstall; shift ;;
     --scheduled) action=scheduled; shift ;;
     --help|-h) help; exit 0 ;;
@@ -76,10 +78,63 @@ esac
 # acquires its own lock, so the menu cannot deadlock the maintenance service.
 menu() {
   local script_path=$0 choice answer selected_mode selected_time selected_docker
-  local update_file base_mode base_time base_docker result
+  local update_file base_mode base_time base_docker
   local -a args
   if ! { exec 3<>/dev/tty; } 2>/dev/null; then
     die 'Interactive menu requires a terminal. See --help for CLI options.'
+  fi
+
+
+  # Only interactive sessions check for updates. Never execute a download
+  # automatically, and allow the menu to work without GitHub or curl.
+  download_latest() {
+    curl -fsSL --retry 1 --connect-timeout 5 --max-time 15 \
+      -H 'Cache-Control: no-cache' \
+      "https://raw.githubusercontent.com/KetSpin/node-maintenance/main/install.sh?v=$(date +%s)" \
+      -o "$1" && [[ -s "$1" ]] && bash -n "$1"
+  }
+  offer_run_now() {
+    local reply
+    printf '\nАвтоматизация настроена. Запустить обслуживание сейчас (обновления и очистка, без перезагрузки)? [y/N]: ' >&3
+    IFS= read -r reply <&3 || return 0
+    case "$reply" in
+      y|Y|д|Д) bash "$script_path" --run-now || say 'Обслуживание завершилось ошибкой.' ;;
+      *) say 'Оставлено только плановое обслуживание.' ;;
+    esac
+  }
+  apply_update() {
+    local file=$1
+    if bash "$file"; then
+      rm -f -- "$file"
+      say 'Обновление завершено.'
+      exec "$bin" --menu
+    else
+      rm -f -- "$file"
+      say 'Обновление завершилось ошибкой.'
+    fi
+  }
+  if [[ -f "$config" && -f "$bin" ]]; then
+    say 'Проверка обновлений установщика...'
+    if command -v curl >/dev/null && update_file=$(mktemp); then
+      if download_latest "$update_file"; then
+        if cmp -s "$bin" "$update_file"; then
+          say 'Установлена актуальная версия.'
+        else
+          printf 'Доступно изменение установщика. Обновить сейчас? [y/N]: ' >&3
+          if IFS= read -r answer <&3; then
+            case "$answer" in
+              y|Y|д|Д) apply_update "$update_file" ;;
+              *) say 'Обновление отложено.' ;;
+            esac
+          fi
+        fi
+      else
+        say 'Не удалось проверить обновления; меню доступно офлайн.'
+      fi
+      rm -f -- "$update_file"
+    else
+      say 'Проверка обновлений недоступна.'
+    fi
   fi
 
   while true; do
@@ -106,6 +161,7 @@ menu() {
     printf '  4. Журнал обслуживания\n'
     printf '  5. Обновить установщик с GitHub\n'
     printf '  6. Удалить автоматизацию\n'
+    printf '  7. Запустить обслуживание сейчас (без reboot)\n'
     printf '  0. Выход\n\n'
     printf 'Выберите действие: ' >&3
     IFS= read -r choice <&3 || break
@@ -114,7 +170,11 @@ menu() {
         printf 'Применить текущие настройки (%s, %s МСК, Docker: %s)? [y/N]: ' "$base_mode" "$base_time" "$base_docker" >&3
         IFS= read -r answer <&3 || break
         if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
-          bash "$script_path" --reboot "$base_mode" --time "$base_time" "$([[ $base_docker == yes ]] && echo --docker || echo --no-docker)" || say 'Установка завершилась ошибкой.'
+          if bash "$script_path" --reboot "$base_mode" --time "$base_time" "$([[ $base_docker == yes ]] && echo --docker || echo --no-docker)"; then
+            offer_run_now
+          else
+            say 'Установка завершилась ошибкой.'
+          fi
         fi
         ;;
       2)
@@ -147,7 +207,11 @@ menu() {
         if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
           args=(--reboot "$selected_mode" --time "$selected_time")
           if [[ $selected_docker == yes ]]; then args+=(--docker); else args+=(--no-docker); fi
-          bash "$script_path" "${args[@]}" || say 'Настройка завершилась ошибкой.'
+          if bash "$script_path" "${args[@]}"; then
+            offer_run_now
+          else
+            say 'Настройка завершилась ошибкой.'
+          fi
         fi
         ;;
       3) bash "$script_path" --status || say 'Не удалось получить состояние.' ;;
@@ -157,17 +221,11 @@ menu() {
         IFS= read -r answer <&3 || break
         if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
           update_file=$(mktemp) || { say 'Не удалось создать временный файл.'; continue; }
-          result=1
-          if curl -fsSL --retry 3 --connect-timeout 15 https://raw.githubusercontent.com/KetSpin/node-maintenance/main/install.sh -o "$update_file" &&
-             [[ -s "$update_file" ]] && bash -n "$update_file"; then
-            bash "$update_file" && result=0
-          fi
-          rm -f -- "$update_file"
-          if [[ $result == 0 ]]; then
-            say 'Обновление завершено.'
-            exec "$bin" --menu
+          if download_latest "$update_file"; then
+            apply_update "$update_file"
           else
-            say 'Обновление завершилось ошибкой.'
+            rm -f -- "$update_file"
+            say 'Не удалось скачать обновление.'
           fi
         fi
         ;;
@@ -182,6 +240,10 @@ menu() {
           fi
           say 'Удаление завершилось ошибкой.'
         fi
+        ;;
+      7)
+        if [[ ! -f "$config" ]]; then say 'Автоматизация не установлена.'; continue; fi
+        offer_run_now
         ;;
       0) break ;;
       *) say 'Неизвестный пункт.' ;;
@@ -208,6 +270,29 @@ if [[ $action == status ]]; then
   if command -v docker >/dev/null; then
     docker ps --format 'table {{.Names}}\t{{.Status}}' || true
     docker ps -q | xargs -r docker inspect --format '{{.Name}} restart={{.HostConfig.RestartPolicy.Name}} logs={{.HostConfig.LogConfig.Type}}' || true
+  fi
+  exit 0
+fi
+
+if [[ $action == run_now ]]; then
+  [[ -f "$config" ]] || die 'Not installed.'
+  for apt_unit in apt-daily.service apt-daily-upgrade.service; do
+    if systemctl is-active --quiet "$apt_unit"; then
+      die "$apt_unit is already running; try again later."
+    fi
+  done
+  say 'Manual maintenance: updating package indexes and applying allowed updates.'
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+  unattended-upgrade
+  apt-get -o DPkg::Lock::Timeout=300 autoclean
+  journalctl --rotate
+  journalctl --vacuum-size=100M --vacuum-time=7d
+  logrotate /etc/logrotate.conf
+  df -h /
+  say 'Maintenance completed. No reboot requested by this command.'
+  if [[ -f /run/reboot-required ]]; then
+    say 'A package requests a reboot; it will be handled in the configured reboot window.'
   fi
   exit 0
 fi
