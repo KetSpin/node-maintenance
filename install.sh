@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Node Maintenance for Ubuntu 24.04 LTS.
+# Node Maintenance for Ubuntu 24.04 and 26.04 LTS.
 set -Eeuo pipefail
 
 name=node-maintenance
@@ -66,7 +66,10 @@ done
 [[ $EUID -eq 0 ]] || die 'Run with sudo or as root.'
 [[ -r /etc/os-release ]] || die 'Missing os-release.'
 . /etc/os-release
-[[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 ]] || die 'Supported OS: Ubuntu 24.04 LTS.'
+case "${ID:-}:${VERSION_ID:-}" in
+  ubuntu:24.04|ubuntu:26.04) ;;
+  *) die "Supported OS: Ubuntu 24.04 or 26.04 LTS (detected: ${ID:-unknown} ${VERSION_ID:-unknown})." ;;
+esac
 [[ -d /run/systemd/system ]] || die 'A running systemd host is required.'
 
 # The interactive menu runs before the operation lock: each child invocation

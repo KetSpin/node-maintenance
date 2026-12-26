@@ -10,4 +10,16 @@ if bash install.sh --not-an-option 2>/dev/null; then exit 1; fi
 if command -v systemd-analyze >/dev/null; then
   systemd-analyze calendar '*-*-* 04:30:00 Europe/Moscow' >/dev/null
 fi
+# Test the production OS guard without changing /etc/os-release.
+os_guard=$(sed -n '/^case "\${ID:-}:\${VERSION_ID:-}" in$/,/^esac$/p' install.sh)
+[[ -n "$os_guard" ]]
+for version in 24.04 26.04; do
+  ID=ubuntu VERSION_ID="$version" bash -c 'die() { exit 1; }; '"$os_guard"
+done
+for pair in ubuntu:25.10 debian:26.04; do
+  if ID="${pair%:*}" VERSION_ID="${pair#*:}" bash -c 'die() { exit 1; }; '"$os_guard"; then
+    echo "Unexpectedly accepted unsupported OS: $pair" >&2
+    exit 1
+  fi
+done
 echo 'Smoke tests passed (no host changes).'
