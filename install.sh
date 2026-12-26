@@ -475,10 +475,29 @@ fi
 calendar="*-*-* ${actual_time}:00 Europe/Moscow"
 systemd-analyze calendar "$calendar" >/dev/null
 
-# Ensure a working package manager before changing host configuration.
-export DEBIAN_FRONTEND=noninteractive
-apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
-apt-get -o DPkg::Lock::Timeout=300 install -y unattended-upgrades logrotate python3
+# Only contact package repositories when a required dependency is missing.
+# Installed/held packages still count as installed; never upgrade them just
+# because the user changes the maintenance configuration.
+ensure_dependencies() {
+  local package status
+  local -a missing=()
+  for package in unattended-upgrades logrotate python3; do
+    if status=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) &&
+       [[ $status == installed ]]; then
+      continue
+    fi
+    missing+=("$package")
+  done
+  if ((${#missing[@]})); then
+    say "Missing dependencies: ${missing[*]}. Updating APT index."
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+    apt-get -o DPkg::Lock::Timeout=300 install -y "${missing[@]}"
+  else
+    say 'All dependencies installed; skipping APT index refresh.'
+  fi
+}
+ensure_dependencies
 
 install -d -m 0700 "$base" "$state"
 install -d -m 0755 /etc/systemd/journald.conf.d

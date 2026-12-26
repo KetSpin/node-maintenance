@@ -36,4 +36,33 @@ for pair in ubuntu:25.10 debian:26.04; do
     exit 1
   fi
 done
+# Verify dependency checks using a fake package manager, not the host.
+(
+  fixture=$(mktemp)
+  calls=$(mktemp)
+  trap 'rm -f -- "$fixture" "$calls"' EXIT
+  sed -n '/^ensure_dependencies() {$/,/^}$/p' install.sh > "$fixture"
+  source "$fixture"
+  say() { :; }
+  dpkg-query() {
+    local package=${!#}
+    if [[ $package == "${SIM_MISSING:-}" ]]; then return 1; fi
+    if [[ $package == "${SIM_UNPACKED:-}" ]]; then printf unpacked; return 0; fi
+    printf installed
+  }
+  apt-get() { printf '%s\n' "$*" >> "$calls"; }
+  ensure_dependencies
+  [[ ! -s "$calls" ]] # All packages installed: zero APT calls.
+  SIM_MISSING=logrotate
+  ensure_dependencies
+  grep -q ' update$' "$calls"
+  grep -q ' install -y logrotate$' "$calls"
+  [[ $(wc -l < "$calls" | tr -d ' ') == 2 ]]
+  : > "$calls"
+  SIM_MISSING=''
+  SIM_UNPACKED=python3
+  ensure_dependencies
+  grep -q ' install -y python3$' "$calls"
+  [[ $(wc -l < "$calls" | tr -d ' ') == 2 ]]
+)
 echo 'Smoke tests passed (no host changes).'
