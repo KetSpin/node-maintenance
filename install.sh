@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Node Maintenance for Ubuntu 24.04 and 26.04 LTS.
 set -Eeuo pipefail
+# Never let systemd open an interactive pager inside the menu.
+export SYSTEMD_PAGER=cat
 
 name=node-maintenance
 base=/etc/node-maintenance
@@ -39,6 +41,7 @@ mode=daily
 schedule=auto
 docker_enabled=yes
 action=install
+check_updates=yes
 if (($# == 0)) && [[ ${0##*/} == node-maintenance || ${0##*/} == wnm ]]; then
   action=menu
 fi
@@ -56,6 +59,7 @@ while (($#)); do
     --no-docker) docker_enabled=no; shift ;;
     --docker) docker_enabled=yes; shift ;;
     --menu) action=menu; shift ;;
+    --skip-update-check) check_updates=no; shift ;;
     --status) action=status; shift ;;
     --run-now) action=run_now; shift ;;
     --uninstall) action=uninstall; shift ;;
@@ -132,7 +136,7 @@ menu() {
     if bash "$file" "${update_args[@]}"; then
       rm -f -- "$file"
       say 'Обновление завершено.'
-      exec "$bin" --menu
+      exec "$bin" --menu --skip-update-check
     else
       rm -f -- "$file"
       say 'Обновление завершилось ошибкой.'
@@ -148,7 +152,13 @@ menu() {
       say 'Не удалось скачать или проверить обновление. Текущая версия не изменена.'
     fi
   }
-  if [[ -f "$bin" ]]; then
+  # Bootstrap already downloads and validates the installer. If it is the
+  # same local file, avoid a second request (including via older bootstrap versions).
+  if [[ -f "$bin" && $(readlink -f "$script_path") != "$bin" ]] &&
+     cmp -s "$script_path" "$bin"; then
+    check_updates=no
+  fi
+  if [[ $check_updates == yes && -f "$bin" ]]; then
     say 'Проверка обновлений установщика...'
     if command -v curl >/dev/null && update_hash=$(remote_hash); then
       if [[ $(file_hash "$bin") == "$update_hash" ]]; then
@@ -291,7 +301,7 @@ flock -n 9 || die 'Another node-maintenance operation is running.'
 
 if [[ $action == status ]]; then
   [[ ! -f "$config" ]] || cat "$config"
-  systemctl list-timers --all node-maintenance.timer apt-daily.timer apt-daily-upgrade.timer logrotate.timer
+  systemctl --no-pager --full list-timers --all node-maintenance.timer apt-daily.timer apt-daily-upgrade.timer logrotate.timer
   systemctl --failed --no-pager
   journalctl --disk-usage
   df -h /
@@ -588,7 +598,7 @@ systemctl enable node-maintenance.timer
 systemctl restart node-maintenance.timer
 say "Installed. Reboot mode: $mode; daily window: $actual_time MSK."
 say "Open the menu with: wnm (or node-maintenance --menu)."
-systemctl list-timers --all node-maintenance.timer
+systemctl --no-pager --full list-timers --all node-maintenance.timer
 
 if command -v docker >/dev/null; then
   while IFS= read -r line; do

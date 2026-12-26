@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bash -n install.sh
 bash -n start.sh
+# All systemd timer listings must be non-interactive.
+if grep 'systemctl.*list-timers' install.sh | grep -v -- '--no-pager' >/dev/null; then
+  echo 'A timer listing can open a pager' >&2; exit 1
+fi
 # The update manifest must match the exact installer bytes.
 if command -v sha256sum >/dev/null; then
   actual=$(sha256sum install.sh | awk '{print $1}')

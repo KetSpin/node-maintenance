@@ -20,5 +20,8 @@ bash -n "$tmp"
 # Keep the menu available even before automation is installed.
 if [[ ! -f /usr/local/sbin/node-maintenance ]]; then
   bash "$tmp" --launcher-only
+  # No redundant update check: the exact installer has just been verified.
+  bash "$tmp" --menu --skip-update-check "$@"
+else
+  bash "$tmp" --menu "$@"
 fi
-bash "$tmp" --menu "$@"

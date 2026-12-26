@@ -28,6 +28,7 @@ if (($#)); then
 fi
 config=$MOCK_DIR/config
 bin=$MOCK_DIR/bin
+check_updates=${MOCK_CHECK_UPDATES:-yes}
 say() { printf '%s\n' "$*"; }
 die() { say "$*"; exit 1; }
 sha256sum() {
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory() as directory:
     fixture = path / "menu-fixture.sh"
     fixture.write_text(stub + "\n" + menu + "\nmenu\n")
 
-    def run(answers, update="offline", installed=False):
+    def run(answers, update="offline", installed=False, check_updates=True):
         for name in ("config", "bin"):
             (path / name).unlink(missing_ok=True)
         if installed:
@@ -78,6 +79,7 @@ with tempfile.TemporaryDirectory() as directory:
         if pid == 0:
             os.environ["MOCK_DIR"] = directory
             os.environ["MOCK_UPDATE"] = update
+            os.environ["MOCK_CHECK_UPDATES"] = "yes" if check_updates else "no"
             os.execvp("bash", ["bash", str(fixture)])
         chunks = []
         deadline = time.monotonic() + 10
@@ -115,6 +117,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert "MOCK CALL: --run-now" in out, out
     out = run("1\nn\n2\n1\n99:00\n0\n")
     assert "MOCK CALL:" not in out, out
+    out = run("0\n", update="new", installed=True, check_updates=False)
+    assert "Доступно изменение" not in out and "Проверка обновлений" not in out, out
     out = run("n\n0\n", update="new", installed=True)
     assert "Обновление отложено." in out and "MOCK CALL:" not in out, out
     assert "MOCK FULL DOWNLOAD" not in out, out
