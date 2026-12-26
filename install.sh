@@ -25,7 +25,9 @@ Usage:
   sudo node-maintenance --menu
   sudo node-maintenance --status
   sudo node-maintenance --run-now   # maintenance without reboot
-  sudo node-maintenance --uninstall
+  sudo node-maintenance --uninstall # remove automation; retain menu
+  sudo node-maintenance --purge     # remove automation and menu
+  sudo bash install.sh --launcher-only # install just the menu
   bash install.sh --help
 
 Default: daily reboot, host-specific 04:00–06:59 Europe/Moscow slot.
@@ -57,6 +59,8 @@ while (($#)); do
     --status) action=status; shift ;;
     --run-now) action=run_now; shift ;;
     --uninstall) action=uninstall; shift ;;
+    --purge) action=purge; shift ;;
+    --launcher-only) action=launcher_only; shift ;;
     --scheduled) action=scheduled; shift ;;
     --help|-h) help; exit 0 ;;
     *) die "Unknown option: $1" ;;
@@ -104,7 +108,10 @@ menu() {
   }
   apply_update() {
     local file=$1
-    if bash "$file"; then
+    local -a update_args=()
+    # Do not silently reinstall automation explicitly removed by the user.
+    if [[ ! -f "$config" ]]; then update_args+=(--launcher-only); fi
+    if bash "$file" "${update_args[@]}"; then
       rm -f -- "$file"
       say 'Обновление завершено.'
       exec "$bin" --menu
@@ -113,7 +120,7 @@ menu() {
       say 'Обновление завершилось ошибкой.'
     fi
   }
-  if [[ -f "$config" && -f "$bin" ]]; then
+  if [[ -f "$bin" ]]; then
     say 'Проверка обновлений установщика...'
     if command -v curl >/dev/null && update_file=$(mktemp); then
       if download_latest "$update_file"; then
@@ -153,7 +160,7 @@ menu() {
     if [[ -f "$config" ]]; then
       printf '  Установлено · reboot: %s · время: %s МСК · Docker: %s\n' "$base_mode" "$base_time" "$base_docker"
     else
-      printf '  Не установлено\n'
+      printf '  Автоматизация не установлена · меню доступно\n'
     fi
     printf '\n  1. Быстрая установка / повторный запуск\n'
     printf '  2. Настроить режим, время и Docker\n'
@@ -235,8 +242,8 @@ menu() {
         IFS= read -r answer <&3 || break
         if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
           if bash "$script_path" --uninstall; then
-            say 'Автоматизация удалена.'
-            break
+            say 'Автоматизация удалена. Возвращаемся в главное меню.'
+            continue
           fi
           say 'Удаление завершилось ошибкой.'
         fi
@@ -387,16 +394,41 @@ restore_docker() {
   fi
 }
 
-if [[ $action == uninstall ]]; then
+install_launcher() {
+  [[ -f "$0" ]] || die 'Download install.sh to a file before running it.'
+  if [[ $(readlink -f "$0") != "$bin" ]]; then
+    install -m 0755 "$0" "$bin"
+  fi
+  if [[ ! -e "$short_bin" && ! -L "$short_bin" ]]; then
+    ln -s "$bin" "$short_bin"
+  elif [[ ! -L "$short_bin" || $(readlink "$short_bin") != "$bin" ]]; then
+    say 'Shortcut wnm already exists; leaving it untouched.'
+  fi
+}
+
+if [[ $action == launcher_only ]]; then
+  install_launcher
+  say 'Menu installed. Open with: wnm (or node-maintenance --menu).'
+  exit 0
+fi
+
+if [[ $action == uninstall || $action == purge ]]; then
   systemctl disable --now node-maintenance.timer || true
   restore_docker
-  if [[ -L "$short_bin" && $(readlink "$short_bin") == "$bin" ]]; then
-    rm -f "$short_bin"
+  rm -f "$timer" "$unit" "$config" "$apt_config" "$journal_config"
+  if [[ $action == purge ]]; then
+    if [[ -L "$short_bin" && $(readlink "$short_bin") == "$bin" ]]; then
+      rm -f "$short_bin"
+    fi
+    rm -f "$bin"
+  else
+    # Retain/recreate the entry point even when uninstall was launched from a download.
+    install_launcher
   fi
-  rm -f "$timer" "$unit" "$bin" "$config" "$apt_config" "$journal_config"
   systemctl daemon-reload
   systemctl restart systemd-journald
   say 'Removed maintenance timer and drop-ins. Native APT/logrotate timers and packages remain.'
+  if [[ $action == uninstall ]]; then say 'Menu retained: wnm'; fi
   exit 0
 fi
 
@@ -419,15 +451,7 @@ apt-get -o DPkg::Lock::Timeout=300 install -y unattended-upgrades logrotate pyth
 
 install -d -m 0700 "$base" "$state"
 install -d -m 0755 /etc/systemd/journald.conf.d
-if [[ $(readlink -f "$0") != "$bin" ]]; then
-  install -m 0755 "$0" "$bin"
-fi
-
-if [[ ! -e "$short_bin" && ! -L "$short_bin" ]]; then
-  ln -s "$bin" "$short_bin"
-elif [[ ! -L "$short_bin" || $(readlink "$short_bin") != "$bin" ]]; then
-  say 'Shortcut wnm already exists; leaving it untouched.'
-fi
+install_launcher
 
 cat > "$apt_config" <<'EOF'
 APT::Periodic::Enable "1";

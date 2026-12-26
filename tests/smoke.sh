@@ -5,6 +5,8 @@ bash -n install.sh
 bash -n start.sh
 bash install.sh --help | grep -q 'daily|required|off'
 bash install.sh --help | grep -q -- '--run-now'
+bash install.sh --help | grep -q -- '--purge'
+bash install.sh --help | grep -q -- '--launcher-only'
 if bash install.sh --reboot invalid 2>/dev/null; then exit 1; fi
 if bash install.sh --time 99:00 2>/dev/null; then exit 1; fi
 if bash install.sh --not-an-option 2>/dev/null; then exit 1; fi

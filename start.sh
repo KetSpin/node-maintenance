@@ -12,4 +12,8 @@ trap 'rm -f -- "$tmp"' EXIT
 curl -fsSL --retry 3 --connect-timeout 15 -H 'Cache-Control: no-cache' "$url?v=$(date +%s)" -o "$tmp"
 bash -n "$tmp"
 [[ -s "$tmp" ]] || { echo 'Empty installer download.' >&2; exit 1; }
+# Keep the menu available even before automation is installed.
+if [[ ! -f /usr/local/sbin/node-maintenance ]]; then
+  bash "$tmp" --launcher-only
+fi
 bash "$tmp" --menu "$@"

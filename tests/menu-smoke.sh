@@ -23,6 +23,7 @@ if (($#)); then
   printf 'MOCK CALL:'
   printf ' %s' "$@"
   printf '\n'
+  if [[ $1 == --uninstall ]]; then rm -f "$MOCK_DIR/config"; fi
   exit 0
 fi
 config=$MOCK_DIR/config
@@ -103,5 +104,9 @@ with tempfile.TemporaryDirectory() as directory:
     assert "Установлена актуальная версия." in out, out
     out = run("0\n", update="offline", installed=True)
     assert "меню доступно офлайн." in out, out
+    out = run("6\ny\n0\n", update="same", installed=True)
+    assert "MOCK CALL: --uninstall" in out, out
+    assert "Автоматизация не установлена" in out, out
+    assert out.count("Выберите действие:") >= 2, out
 print("Menu smoke tests passed (mock backend, no host changes).")
 PY
