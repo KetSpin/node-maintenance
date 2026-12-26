@@ -17,11 +17,7 @@ actual=$(sha256sum "$tmp" | awk '{print $1}')
 [[ $actual == "$expected" ]] || { echo 'Checksum mismatch. Try again later.' >&2; exit 1; }
 bash -n "$tmp"
 [[ -s "$tmp" ]] || { echo 'Empty installer download.' >&2; exit 1; }
-# Keep the menu available even before automation is installed.
-if [[ ! -f /usr/local/sbin/node-maintenance ]]; then
-  bash "$tmp" --launcher-only
-  # No redundant update check: the exact installer has just been verified.
-  bash "$tmp" --menu --skip-update-check "$@"
-else
-  bash "$tmp" --menu "$@"
-fi
+# This explicit bootstrap command already downloaded and verified the current
+# installer. Refresh only the launcher, never activate/reconfigure automation.
+bash "$tmp" --launcher-only
+bash /usr/local/sbin/node-maintenance --menu --skip-update-check "$@"

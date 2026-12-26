@@ -69,18 +69,20 @@ with tempfile.TemporaryDirectory() as directory:
     fixture = path / "menu-fixture.sh"
     fixture.write_text(stub + "\n" + menu + "\nmenu\n")
 
-    def run(answers, update="offline", installed=False, check_updates=True):
+    def run(answers, update="offline", installed=False, check_updates=True, retained=False, bootstrap=False):
         for name in ("config", "bin"):
             (path / name).unlink(missing_ok=True)
         if installed:
             (path / "config").write_text("REBOOT_MODE=daily\nREBOOT_TIME=auto\nDOCKER_ENABLED=yes\n")
-            (path / "bin").write_text("#!/bin/bash\n# current\n")
+        if installed or retained:
+            (path / "bin").write_text(fixture.read_text())
+        launch = fixture if bootstrap or not (installed or retained) else path / "bin"
         pid, fd = pty.fork()
         if pid == 0:
             os.environ["MOCK_DIR"] = directory
             os.environ["MOCK_UPDATE"] = update
             os.environ["MOCK_CHECK_UPDATES"] = "yes" if check_updates else "no"
-            os.execvp("bash", ["bash", str(fixture)])
+            os.execvp("bash", ["bash", str(launch)])
         chunks = []
         deadline = time.monotonic() + 10
         try:
@@ -117,6 +119,12 @@ with tempfile.TemporaryDirectory() as directory:
     assert "MOCK CALL: --run-now" in out, out
     out = run("1\nn\n2\n1\n99:00\n0\n")
     assert "MOCK CALL:" not in out, out
+    # Fresh menu with no automation, even if a stale launcher exists.
+    out = run("0\n", update="new", retained=True)
+    assert "Проверка обновлений" not in out and "Доступно изменение" not in out, out
+    # Starting a downloaded bootstrap must not compare it to an existing launcher.
+    out = run("0\n", update="new", installed=True, bootstrap=True)
+    assert "Проверка обновлений" not in out and "Доступно изменение" not in out, out
     out = run("0\n", update="new", installed=True, check_updates=False)
     assert "Доступно изменение" not in out and "Проверка обновлений" not in out, out
     out = run("n\n0\n", update="new", installed=True)

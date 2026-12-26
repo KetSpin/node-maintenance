@@ -152,13 +152,11 @@ menu() {
       say 'Не удалось скачать или проверить обновление. Текущая версия не изменена.'
     fi
   }
-  # Bootstrap already downloads and validates the installer. If it is the
-  # same local file, avoid a second request (including via older bootstrap versions).
-  if [[ -f "$bin" && $(readlink -f "$script_path") != "$bin" ]] &&
-     cmp -s "$script_path" "$bin"; then
-    check_updates=no
-  fi
-  if [[ $check_updates == yes && -f "$bin" ]]; then
+  # A downloaded bootstrap is not the installed launcher. Only a configured
+  # installation invoked through its own executable (including the wnm symlink)
+  # may trigger an automatic update check. A retained menu after uninstall
+  # can still update explicitly via option 5.
+  if [[ $check_updates == yes && -f "$config" && -f "$bin" && "$script_path" -ef "$bin" ]]; then
     say 'Проверка обновлений установщика...'
     if command -v curl >/dev/null && update_hash=$(remote_hash); then
       if [[ $(file_hash "$bin") == "$update_hash" ]]; then
