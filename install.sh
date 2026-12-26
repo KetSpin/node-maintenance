@@ -11,6 +11,7 @@ journal_config=/etc/systemd/journald.conf.d/99-node-maintenance.conf
 unit=/etc/systemd/system/node-maintenance.service
 timer=/etc/systemd/system/node-maintenance.timer
 bin=/usr/local/sbin/node-maintenance
+short_bin=/usr/local/sbin/wnm
 docker_config=/etc/docker/daemon.json
 
 say() { printf '[%s] %s\n' "$name" "$*"; }
@@ -20,6 +21,8 @@ help() {
   cat <<'EOF'
 Usage:
   sudo bash install.sh [--reboot daily|required|off] [--time auto|HH:MM] [--no-docker]
+  sudo wnm                         # interactive menu
+  sudo node-maintenance --menu
   sudo node-maintenance --status
   sudo node-maintenance --uninstall
   bash install.sh --help
@@ -33,6 +36,9 @@ mode=daily
 schedule=auto
 docker_enabled=yes
 action=install
+if (($# == 0)) && [[ ${0##*/} == node-maintenance || ${0##*/} == wnm ]]; then
+  action=menu
+fi
 if [[ -f "$config" && -r "$config" ]]; then
   # This is our root-owned configuration, not downloaded input.
   . "$config"
@@ -46,6 +52,7 @@ while (($#)); do
     --time) [[ $# -ge 2 ]] || die 'Missing time'; schedule=$2; shift 2 ;;
     --no-docker) docker_enabled=no; shift ;;
     --docker) docker_enabled=yes; shift ;;
+    --menu) action=menu; shift ;;
     --status) action=status; shift ;;
     --uninstall) action=uninstall; shift ;;
     --scheduled) action=scheduled; shift ;;
@@ -61,6 +68,129 @@ done
 . /etc/os-release
 [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 24.04 ]] || die 'Supported OS: Ubuntu 24.04 LTS.'
 [[ -d /run/systemd/system ]] || die 'A running systemd host is required.'
+
+# The interactive menu runs before the operation lock: each child invocation
+# acquires its own lock, so the menu cannot deadlock the maintenance service.
+menu() {
+  local script_path=$0 choice answer selected_mode selected_time selected_docker
+  local update_file base_mode base_time base_docker result
+  local -a args
+  if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+    die 'Interactive menu requires a terminal. See --help for CLI options.'
+  fi
+
+  while true; do
+    base_mode=daily
+    base_time=auto
+    base_docker=yes
+    if [[ -f "$config" ]]; then
+      . "$config"
+      base_mode=${REBOOT_MODE:-daily}
+      base_time=${REBOOT_TIME:-auto}
+      base_docker=${DOCKER_ENABLED:-yes}
+    fi
+    printf '\n\033[1;36m╔══════════════════════════════════════════╗\n'
+    printf '║        WAREPN · NODE MAINTENANCE         ║\n'
+    printf '╚══════════════════════════════════════════╝\033[0m\n'
+    if [[ -f "$config" ]]; then
+      printf '  Установлено · reboot: %s · время: %s МСК · Docker: %s\n' "$base_mode" "$base_time" "$base_docker"
+    else
+      printf '  Не установлено\n'
+    fi
+    printf '\n  1. Быстрая установка / повторный запуск\n'
+    printf '  2. Настроить режим, время и Docker\n'
+    printf '  3. Состояние системы и таймеров\n'
+    printf '  4. Журнал обслуживания\n'
+    printf '  5. Обновить установщик с GitHub\n'
+    printf '  6. Удалить автоматизацию\n'
+    printf '  0. Выход\n\n'
+    printf 'Выберите действие: ' >&3
+    IFS= read -r choice <&3 || break
+    case "$choice" in
+      1)
+        printf 'Применить текущие настройки (%s, %s МСК, Docker: %s)? [y/N]: ' "$base_mode" "$base_time" "$base_docker" >&3
+        IFS= read -r answer <&3 || break
+        if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
+          bash "$script_path" --reboot "$base_mode" --time "$base_time" "$([[ $base_docker == yes ]] && echo --docker || echo --no-docker)" || say 'Установка завершилась ошибкой.'
+        fi
+        ;;
+      2)
+        printf 'Режим: 1 — ежедневно, 2 — при необходимости, 3 — отключить [%s]: ' "$base_mode" >&3
+        IFS= read -r answer <&3 || break
+        case "$answer" in
+          1) selected_mode=daily ;;
+          2) selected_mode=required ;;
+          3) selected_mode=off ;;
+          '') selected_mode=$base_mode ;;
+          *) say 'Неизвестный режим.'; continue ;;
+        esac
+        printf 'Время МСК (HH:MM или auto) [%s]: ' "$base_time" >&3
+        IFS= read -r selected_time <&3 || break
+        selected_time=${selected_time:-$base_time}
+        if [[ $selected_time != auto && ! $selected_time =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
+          say 'Введите корректное время HH:MM или auto.'
+          continue
+        fi
+        printf 'Управлять настройками Docker? (y/n) [%s]: ' "$base_docker" >&3
+        IFS= read -r answer <&3 || break
+        case "$answer" in
+          y|Y|д|Д) selected_docker=yes ;;
+          n|N|н|Н) selected_docker=no ;;
+          '') selected_docker=$base_docker ;;
+          *) say 'Введите y или n.'; continue ;;
+        esac
+        printf 'Применить: reboot=%s, время=%s, Docker=%s? [y/N]: ' "$selected_mode" "$selected_time" "$selected_docker" >&3
+        IFS= read -r answer <&3 || break
+        if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
+          args=(--reboot "$selected_mode" --time "$selected_time")
+          if [[ $selected_docker == yes ]]; then args+=(--docker); else args+=(--no-docker); fi
+          bash "$script_path" "${args[@]}" || say 'Настройка завершилась ошибкой.'
+        fi
+        ;;
+      3) bash "$script_path" --status || say 'Не удалось получить состояние.' ;;
+      4) journalctl -u node-maintenance.service -n 50 --no-pager || say 'Журнал недоступен.' ;;
+      5)
+        printf 'Скачать свежую версию из main и применить текущие настройки? [y/N]: ' >&3
+        IFS= read -r answer <&3 || break
+        if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
+          update_file=$(mktemp) || { say 'Не удалось создать временный файл.'; continue; }
+          result=1
+          if curl -fsSL --retry 3 --connect-timeout 15 https://raw.githubusercontent.com/KetSpin/node-maintenance/main/install.sh -o "$update_file" &&
+             [[ -s "$update_file" ]] && bash -n "$update_file"; then
+            bash "$update_file" && result=0
+          fi
+          rm -f -- "$update_file"
+          if [[ $result == 0 ]]; then
+            say 'Обновление завершено.'
+            exec "$bin" --menu
+          else
+            say 'Обновление завершилось ошибкой.'
+          fi
+        fi
+        ;;
+      6)
+        if [[ ! -f "$config" ]]; then say 'Автоматизация не установлена.'; continue; fi
+        printf 'Удалить автоматизацию? [y/N]: ' >&3
+        IFS= read -r answer <&3 || break
+        if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
+          if bash "$script_path" --uninstall; then
+            say 'Автоматизация удалена.'
+            break
+          fi
+          say 'Удаление завершилось ошибкой.'
+        fi
+        ;;
+      0) break ;;
+      *) say 'Неизвестный пункт.' ;;
+    esac
+  done
+  exec 3>&-
+}
+
+if [[ $action == menu ]]; then
+  menu
+  exit 0
+fi
 
 # An instance lock avoids concurrent installs, uninstalls or maintenance runs.
 exec 9>/run/lock/node-maintenance.lock
@@ -172,6 +302,9 @@ restore_docker() {
 if [[ $action == uninstall ]]; then
   systemctl disable --now node-maintenance.timer || true
   restore_docker
+  if [[ -L "$short_bin" && $(readlink "$short_bin") == "$bin" ]]; then
+    rm -f "$short_bin"
+  fi
   rm -f "$timer" "$unit" "$bin" "$config" "$apt_config" "$journal_config"
   systemctl daemon-reload
   systemctl restart systemd-journald
@@ -200,6 +333,12 @@ install -d -m 0700 "$base" "$state"
 install -d -m 0755 /etc/systemd/journald.conf.d
 if [[ $(readlink -f "$0") != "$bin" ]]; then
   install -m 0755 "$0" "$bin"
+fi
+
+if [[ ! -e "$short_bin" && ! -L "$short_bin" ]]; then
+  ln -s "$bin" "$short_bin"
+elif [[ ! -L "$short_bin" || $(readlink "$short_bin") != "$bin" ]]; then
+  say 'Shortcut wnm already exists; leaving it untouched.'
 fi
 
 cat > "$apt_config" <<'EOF'
@@ -315,6 +454,7 @@ systemctl enable --now apt-daily.timer apt-daily-upgrade.timer logrotate.timer
 systemctl enable node-maintenance.timer
 systemctl restart node-maintenance.timer
 say "Installed. Reboot mode: $mode; daily window: $actual_time MSK."
+say "Open the menu with: wnm (or node-maintenance --menu)."
 systemctl list-timers --all node-maintenance.timer
 
 if command -v docker >/dev/null; then
