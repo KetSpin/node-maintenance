@@ -3,6 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bash -n install.sh
 bash -n start.sh
+# The update manifest must match the exact installer bytes.
+if command -v sha256sum >/dev/null; then
+  actual=$(sha256sum install.sh | awk '{print $1}')
+else
+  actual=$(shasum -a 256 install.sh | awk '{print $1}')
+fi
+[[ $actual == "$(cat install.sha256)" ]]
 bash install.sh --help | grep -q 'daily|required|off'
 bash install.sh --help | grep -q -- '--run-now'
 bash install.sh --help | grep -q -- '--purge'

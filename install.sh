@@ -82,20 +82,38 @@ esac
 # acquires its own lock, so the menu cannot deadlock the maintenance service.
 menu() {
   local script_path=$0 choice answer selected_mode selected_time selected_docker
-  local update_file base_mode base_time base_docker
+  local update_hash base_mode base_time base_docker
   local -a args
   if ! { exec 3<>/dev/tty; } 2>/dev/null; then
     die 'Interactive menu requires a terminal. See --help for CLI options.'
   fi
 
 
-  # Only interactive sessions check for updates. Never execute a download
-  # automatically, and allow the menu to work without GitHub or curl.
+  # Startup downloads only a 65-byte checksum, never the installer.
+  # The short timeout is deliberately not retried; a slow connection must not block the menu.
+  local raw_base=https://raw.githubusercontent.com/KetSpin/node-maintenance/main
+  file_hash() {
+    sha256sum "$1" | awk '{print $1}'
+  }
+  remote_hash() {
+    local hash
+    hash=$(curl -fsSL --connect-timeout 3 --max-time 5 \
+      -H 'Cache-Control: no-cache' "$raw_base/install.sha256?v=$(date +%s)" 2>/dev/null) || return 1
+    [[ $hash =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$hash"
+  }
   download_latest() {
-    curl -fsSL --retry 1 --connect-timeout 5 --max-time 15 \
-      -H 'Cache-Control: no-cache' \
-      "https://raw.githubusercontent.com/KetSpin/node-maintenance/main/install.sh?v=$(date +%s)" \
-      -o "$1" && [[ -s "$1" ]] && bash -n "$1"
+    local file=$1 expected=$2 actual
+    say 'Скачивание установщика (на медленном соединении может занять до 3 минут)...'
+    curl -fL --progress-bar --connect-timeout 10 --max-time 180 \
+      -H 'Cache-Control: no-cache' "$raw_base/install.sh?v=$(date +%s)" -o "$file" || return 1
+    [[ -s "$file" ]] || return 1
+    actual=$(file_hash "$file") || return 1
+    if [[ $actual != "$expected" ]]; then
+      say 'Контрольная сумма не совпала. Возможно, репозиторий обновился; повторите позже.'
+      return 1
+    fi
+    bash -n "$file"
   }
   offer_run_now() {
     local reply
@@ -120,27 +138,32 @@ menu() {
       say 'Обновление завершилось ошибкой.'
     fi
   }
+  fetch_and_apply_update() {
+    local expected=$1 file
+    file=$(mktemp) || { say 'Не удалось создать временный файл.'; return 0; }
+    if download_latest "$file" "$expected"; then
+      apply_update "$file"
+    else
+      rm -f -- "$file"
+      say 'Не удалось скачать или проверить обновление. Текущая версия не изменена.'
+    fi
+  }
   if [[ -f "$bin" ]]; then
     say 'Проверка обновлений установщика...'
-    if command -v curl >/dev/null && update_file=$(mktemp); then
-      if download_latest "$update_file"; then
-        if cmp -s "$bin" "$update_file"; then
-          say 'Установлена актуальная версия.'
-        else
-          printf 'Доступно изменение установщика. Обновить сейчас? [y/N]: ' >&3
-          if IFS= read -r answer <&3; then
-            case "$answer" in
-              y|Y|д|Д) apply_update "$update_file" ;;
-              *) say 'Обновление отложено.' ;;
-            esac
-          fi
-        fi
+    if command -v curl >/dev/null && update_hash=$(remote_hash); then
+      if [[ $(file_hash "$bin") == "$update_hash" ]]; then
+        say 'Установлена актуальная версия.'
       else
-        say 'Не удалось проверить обновления; меню доступно офлайн.'
+        printf 'Доступно изменение установщика. Обновить сейчас? [y/N]: ' >&3
+        if IFS= read -r answer <&3; then
+          case "$answer" in
+            y|Y|д|Д) fetch_and_apply_update "$update_hash" ;;
+            *) say 'Обновление отложено.' ;;
+          esac
+        fi
       fi
-      rm -f -- "$update_file"
     else
-      say 'Проверка обновлений недоступна.'
+      say 'Не удалось проверить обновления; меню доступно офлайн.'
     fi
   fi
 
@@ -227,12 +250,10 @@ menu() {
         printf 'Скачать свежую версию из main и применить текущие настройки? [y/N]: ' >&3
         IFS= read -r answer <&3 || break
         if [[ $answer == y || $answer == Y || $answer == д || $answer == Д ]]; then
-          update_file=$(mktemp) || { say 'Не удалось создать временный файл.'; continue; }
-          if download_latest "$update_file"; then
-            apply_update "$update_file"
+          if update_hash=$(remote_hash); then
+            fetch_and_apply_update "$update_hash"
           else
-            rm -f -- "$update_file"
-            say 'Не удалось скачать обновление.'
+            say 'Не удалось получить контрольную сумму обновления. Повторите позже.'
           fi
         fi
         ;;

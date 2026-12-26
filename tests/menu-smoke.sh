@@ -30,19 +30,36 @@ config=$MOCK_DIR/config
 bin=$MOCK_DIR/bin
 say() { printf '%s\n' "$*"; }
 die() { say "$*"; exit 1; }
+sha256sum() {
+  if command -v shasum >/dev/null; then shasum -a 256 "$@"; else command sha256sum "$@"; fi
+}
 curl() {
-  [[ $MOCK_UPDATE != offline ]] || return 1
-  local output=''
+  local output='' url='' item
   while (($#)); do
-    if [[ $1 == -o ]]; then output=$2; break; fi
-    shift
+    case "$1" in
+      -o) output=$2; shift 2 ;;
+      https://*) url=$1; shift ;;
+      *) shift ;;
+    esac
   done
+  if [[ $url == *install.sha256* ]]; then
+    [[ $MOCK_UPDATE != offline ]] || return 1
+    if [[ $MOCK_UPDATE == same ]]; then
+      sha256sum "$bin" | awk '{print $1}'
+    else
+      printf '#!/bin/bash\n# updated\n' | sha256sum | awk '{print $1}'
+    fi
+    return 0
+  fi
+  # The full installer must be downloaded only after explicit consent.
+  echo 'MOCK FULL DOWNLOAD' >&2
   [[ -n $output ]] || return 1
-  if [[ $MOCK_UPDATE == same ]]; then
-    cp "$bin" "$output"
+  if [[ $MOCK_UPDATE == corrupt ]]; then
+    printf 'corrupt\n' > "$output"
   else
     printf '#!/bin/bash\n# updated\n' > "$output"
   fi
+
 }
 '''
 
@@ -100,8 +117,11 @@ with tempfile.TemporaryDirectory() as directory:
     assert "MOCK CALL:" not in out, out
     out = run("n\n0\n", update="new", installed=True)
     assert "Обновление отложено." in out and "MOCK CALL:" not in out, out
+    assert "MOCK FULL DOWNLOAD" not in out, out
+    out = run("y\n0\n", update="corrupt", installed=True)
+    assert "MOCK FULL DOWNLOAD" in out and "Контрольная сумма не совпала." in out, out
     out = run("0\n", update="same", installed=True)
-    assert "Установлена актуальная версия." in out, out
+    assert "Установлена актуальная версия." in out and "MOCK FULL DOWNLOAD" not in out, out
     out = run("0\n", update="offline", installed=True)
     assert "меню доступно офлайн." in out, out
     out = run("6\ny\n0\n", update="same", installed=True)
